@@ -1073,6 +1073,10 @@ class SessionRepository(Protocol):
         """Delete every ended, unarchived row with no messages whose ledger is idle, orphaning children; returns the removed ids; ``media_root`` as for ``delete``."""
         ...
 
+    def list_empty_ids(self, *, media_root: str) -> tuple[SessionId, ...]:
+        """The ids :meth:`delete_empty` would select (same predicate and idle/whole-lineage fence), without deleting; lets a per-login caller authorize the set before removing only its own rows."""
+        ...
+
     def backfill_repo_roots(self, cwd_to_root: Mapping[str, str]) -> None:
         """Record a repo root on rows whose cwd is a key and whose root is unset."""
         ...

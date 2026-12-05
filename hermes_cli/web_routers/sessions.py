@@ -170,14 +170,43 @@ def _media_root() -> str:
     return str(native_inputs_root())
 
 
-async def _write_or_hand_to_owner(profile: Optional[str], fn: Callable, owner_params: dict):
+async def _write_or_hand_to_owner(profile: Optional[str], fn: Callable, owner_params: dict,
+                                  subject: Optional[str] = None):
     """``fn(store)`` under the exclusive owner lock, or *owner_params* run by the gateway owning the
     home (``_maintain_via_gateway_owner``): ``(via_owner, result)``."""
     def run():
         with _profile_store(profile, read_only=False) as store:
             return fn(store)
     from hermes_cli.web_server_sessions import _maintain_via_gateway_owner
-    return await _maintain_via_gateway_owner(profile, owner_params, run)
+    return await _maintain_via_gateway_owner(profile, owner_params, run, subject=subject)
+
+
+def _forwarded_login_subject(request: "Request | None") -> Optional[str]:
+    """The structured ``auth:v1:`` login subject a maintenance hand-over must be scoped to, or None.
+
+    A dashboard sign-in carries a structured login subject; the owner-side prune then admits only the
+    rows that login's single-row delete could remove. The machine owner / native HTTP path returns
+    None, which keeps the store-wide reach housekeeping (and the native CLI) always had. A direct
+    in-process call with no ``Request`` (the native/test path) also returns None.
+    """
+    if request is None:
+        return None
+    from gateway.owner_identity import host_owner_subject
+    from gateway.session_identity import parse_authenticated_subject
+    native = getattr(request.state, "native_http_principal", None)
+    session = getattr(request.state, "session", None)
+    if native is not None:
+        subject = native["subject"]
+    elif session is not None:
+        from gateway.owner_identity import principal_subject
+        subject = principal_subject({"user_id": session.user_id,
+                                     "provider": session.provider, "issuer": session.issuer})
+    else:
+        return None
+    if not subject or subject == host_owner_subject():
+        return None
+    return subject if parse_authenticated_subject(subject) is not None else None
+
 
 
 def _with_db(profile: Optional[str], fn: Callable, *, read_only: bool):
@@ -516,7 +545,7 @@ async def search_sessions(
 
 
 @manage_router.post("/api/sessions/bulk-delete")
-async def bulk_delete_sessions_endpoint(body: BulkDeleteSessions):
+async def bulk_delete_sessions_endpoint(body: BulkDeleteSessions, request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
     """Delete every session in ``body.ids`` in one transaction (POST: many
     clients refuse a DELETE body).
 
@@ -549,7 +578,8 @@ async def bulk_delete_sessions_endpoint(body: BulkDeleteSessions):
 
     # skipped: rows a live turn/compression still owns; the UI must keep them listed
     ids = [sid for sid in body.ids or () if isinstance(sid, str) and sid]
-    via_owner, result = await _write_or_hand_to_owner(profile, _delete, {"ids": ids})
+    via_owner, result = await _write_or_hand_to_owner(
+        profile, _delete, {"ids": ids}, subject=_forwarded_login_subject(request))
     deleted, skipped = (result["deleted"], result.get("skipped_ids") or []) if via_owner else result
     return {"ok": True, "deleted": deleted, "skipped_active": skipped}
 
@@ -582,7 +612,7 @@ async def count_empty_sessions_endpoint(profile: Optional[str] = None):
 
 
 @manage_router.delete("/api/sessions/empty")
-async def delete_empty_sessions_endpoint(profile: Optional[str] = None):
+async def delete_empty_sessions_endpoint(request: Request = None, profile: Optional[str] = None):  # type: ignore[assignment]  # None when awaited in-process
     """Delete every empty, ended, non-archived session in one transaction.
 
     "Empty" means NO ``messages`` rows at all — a rewound/compacted chat reads
@@ -603,7 +633,8 @@ async def delete_empty_sessions_endpoint(profile: Optional[str] = None):
                                sessions_dir=_session_files_dir(profile))
         return len(removed)
 
-    via_owner, deleted = await _write_or_hand_to_owner(profile, _delete_empty, {"empty": True})
+    via_owner, deleted = await _write_or_hand_to_owner(
+        profile, _delete_empty, {"empty": True}, subject=_forwarded_login_subject(request))
     return {"ok": True, "deleted": deleted["deleted"] if via_owner else deleted}
 
 
@@ -1153,7 +1184,7 @@ async def export_session_endpoint(session_id: str, profile: Optional[str] = None
 
 
 @manage_router.post("/api/sessions/prune")
-async def prune_sessions_endpoint(body: SessionPrune):
+async def prune_sessions_endpoint(body: SessionPrune, request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
     """Delete ended sessions matching filters without blocking the event loop."""
     if body.dry_run:
         return await asyncio.to_thread(_prune_sessions, body)
@@ -1167,7 +1198,9 @@ async def prune_sessions_endpoint(body: SessionPrune):
     filters = {"older_than_days": older_than,
                **{key: value for key, value in (("source", source), *fields.items()) if value is not None}}
     from hermes_cli.web_server_sessions import _maintain_via_gateway_owner
-    via_owner, result = await _maintain_via_gateway_owner(body.profile, {"filters": filters}, _prune_sessions, body)
+    via_owner, result = await _maintain_via_gateway_owner(
+        body.profile, {"filters": filters}, _prune_sessions, body,
+        subject=_forwarded_login_subject(request))
     if not via_owner:
         return result
 

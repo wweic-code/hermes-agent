@@ -329,11 +329,17 @@ def _with_session_maintenance(profile, operation, *args):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-async def _maintain_via_gateway_owner(profile, owner_params, operation, *args):
+async def _maintain_via_gateway_owner(profile, owner_params, operation, *args, subject=None):
     """Store maintenance a standalone dashboard offers (bulk delete, delete-empty, prune): ``(False,
     operation(*args))`` under the exclusive owner lock as always; when a gateway owns the home that lock
     is refused, so the owner runs it (``session.prune`` with *owner_params*): ``(True, its result)``.
-    This process never writes beside the owner. No endpoint keeps the refusal (409)."""
+    This process never writes beside it. No endpoint keeps the refusal (409).
+
+    *subject* names the dashboard login the maintenance acts for. A structured ``auth:v1:`` login is
+    forwarded on the owner ticket so the owner's per-row history boundary can scope the deletion to that
+    login's rows; ``None`` (the native CLI/operator path) keeps the socket's own owner identity and the
+    store-wide reach housekeeping always had.
+    """
     from fastapi import HTTPException
     from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
     from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError, connect_gateway
@@ -371,7 +377,7 @@ async def _maintain_via_gateway_owner(profile, owner_params, operation, *args):
         from dataclasses import replace
         endpoint = replace(endpoint, control_home=str(home.expanduser().resolve()))
     try:
-        async with connect_gateway(endpoint=endpoint) as client:
+        async with connect_gateway(endpoint=endpoint, subject=subject) as client:
             return True, await client.rpc('session.prune', _timeout=PRUNE_RPC_TIMEOUT, **owner_params)
     except GatewayRPCError as exc:  # the owner's verdict
         raise HTTPException(status_code=_MUTATION_REFUSAL_STATUS.get(str(exc), 409), detail=str(exc)) from exc
