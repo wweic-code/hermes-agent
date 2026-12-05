@@ -129,14 +129,17 @@ class SessionPruneResult(Result):
     deleted: int
     routing_deleted: int | None = None
     skipped: int | None = None
-    #: ``ids`` only: the selected rows a live turn or compression still owns, kept.
+    #: Rows kept rather than deleted: busy turns/compression, or rows a forwarded dashboard login
+    #: does not own (its single-row delete would refuse them).
     skipped_ids: list[str] | None = None
 
 
 canonical_method("session.prune", params=SessionPruneParams, result=SessionPruneResult,
                  doc="Local operator only: the owner deletes the ended sessions `hermes sessions prune` "
                      "selected, skipping busy sessions and retained reset owners; or the dashboard's "
-                     "bulk delete of named sessions, or its sweep of empty ones.")
+                     "bulk delete of named sessions, or its sweep of empty ones. A forwarded dashboard "
+                     "login is scoped to the rows its single-row delete could remove; foreign rows are "
+                     "returned in skipped_ids and never deleted.")
 
 
 class CommandObserveParams(Params):

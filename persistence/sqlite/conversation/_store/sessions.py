@@ -1924,6 +1924,25 @@ def count_empty_sessions(holder: StoreHolder) -> int:
     return int(row[0]) if row is not None else 0
 
 
+def list_empty_session_ids(holder: StoreHolder, *, media_root: str) -> tuple[str, ...]:
+    """The ids :func:`delete_empty_sessions` would remove, without deleting anything.
+
+    Read-only twin of that sweep's selection: the same ``_EMPTY_SESSION_WHERE`` rows, then the same
+    :func:`retire_prunable` idle/whole-lineage fence so a busy or partially kept conversation is
+    excluded exactly as the destructive sweep would. Lets a scoped caller authorize the set before
+    deleting only the rows it may remove.
+    """
+    def _read(conn):
+        session_ids = {row["id"] for row in conn.execute(
+            f"SELECT id FROM sessions WHERE {_EMPTY_SESSION_WHERE}"
+        ).fetchall()}
+        if not session_ids:
+            return ()
+        from persistence.sqlite.conversation._store.retirement import retire_prunable
+        return tuple(retire_prunable(conn, sorted(session_ids), media_root=media_root))
+    return holder._execute_write(_read)
+
+
 def delete_empty_sessions(holder: StoreHolder, sessions_dir: Optional[Path] = None, *, media_root: str) -> tuple[str, ...]:
     """Delete every empty, ended, non-archived session in one transaction, orphaning (not cascading)
     children; transcript files are swept too."""
